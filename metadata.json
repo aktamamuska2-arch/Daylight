@@ -1,0 +1,6 @@
+{
+  "name": "Daylight",
+  "description": "Desktop-first personal productivity workspace combining daily scheduling, task management, notes, reminders, and a Groq-powered AI assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
