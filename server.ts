@@ -11,10 +11,9 @@ const __dirname = path.dirname(__filename);
 
 const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
 const DEFAULT_GROQ_MODELS = [
-  'llama-3.3-70b-versatile',
-  'llama-3.1-8b-instant',
-  'mixtral-8x7b-32768',
-  'qwen/qwen3-32b',
+  'qwen/qwen3.8-27b',
+  'openai/gpt-oss-20b',
+  'openai/gpt-oss-120b',
 ];
 
 function getGroqApiKey(): string | null {
@@ -158,7 +157,19 @@ async function startServer() {
       const ids = Array.isArray(payload.data)
         ? payload.data
             .map((m) => m.id)
-            .filter((id): id is string => typeof id === 'string' && !id.includes('whisper'))
+            .filter(
+              (id): id is string =>
+                typeof id === 'string' &&
+                !id.includes('whisper') &&
+                !id.includes('orpheus') &&
+                !id.includes('prompt-guard') &&
+                !id.includes('safeguard')
+            )
+            .sort((a, b) => {
+              if (a === 'qwen/qwen3.8-27b') return -1;
+              if (b === 'qwen/qwen3.8-27b') return 1;
+              return a.localeCompare(b);
+            })
         : [];
 
       res.json({
@@ -280,8 +291,8 @@ async function startServer() {
         : 0.35;
 
     const reqAbort = new AbortController();
-    req.on('close', () => {
-      if (!res.writableEnded) {
+    res.on('close', () => {
+      if (!res.writableFinished) {
         reqAbort.abort();
       }
     });

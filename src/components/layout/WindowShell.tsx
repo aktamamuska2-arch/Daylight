@@ -7,6 +7,8 @@ import {
   LayoutDashboard,
   Maximize2,
   Minimize2,
+  Pin,
+  PinOff,
   Settings,
   Sparkles,
   Sun,
@@ -18,6 +20,8 @@ import { format, parseISO } from 'date-fns';
 import { useDaylightStore } from '../../stores/useDaylightStore';
 import { NavModule } from '../../types';
 import { classifyReminderState } from '../../services/reminders/reminderService';
+import { isTauriRuntime } from '../../services/platform/runtime';
+import { platformAdapter } from '../../services/platform/platformAdapter';
 
 const NAV_ITEMS: Array<{
   id: NavModule;
@@ -39,6 +43,8 @@ export const WindowShell: React.FC<{ children: React.ReactNode }> = ({ children 
   const setActiveModule = useDaylightStore((s) => s.setActiveModule);
   const windowMode = useDaylightStore((s) => s.windowMode);
   const setWindowMode = useDaylightStore((s) => s.setWindowMode);
+  const alwaysOnTop = useDaylightStore((s) => s.alwaysOnTop);
+  const toggleAlwaysOnTop = useDaylightStore((s) => s.toggleAlwaysOnTop);
   const preferences = useDaylightStore((s) => s.preferences);
   const reminders = useDaylightStore((s) => s.reminders);
   const dismissReminder = useDaylightStore((s) => s.dismissReminder);
@@ -89,8 +95,12 @@ export const WindowShell: React.FC<{ children: React.ReactNode }> = ({ children 
   }).length;
 
   const isCompact = windowMode === 'compact';
+  const isNativeDesktop = isTauriRuntime();
+  const capabilities = platformAdapter.getCapabilities();
 
-  const frameStyle: React.CSSProperties = isCompact
+  const frameStyle: React.CSSProperties | undefined = isNativeDesktop
+    ? undefined
+    : isCompact
     ? {
         width: `min(100%, ${preferences.compactWidth}px)`,
         height: `min(calc(100vh - 24px), ${preferences.compactHeight}px)`,
@@ -103,12 +113,23 @@ export const WindowShell: React.FC<{ children: React.ReactNode }> = ({ children 
   const activeNavItem = NAV_ITEMS.find((n) => n.id === activeModule) ?? NAV_ITEMS[0];
 
   return (
-    <div className="min-h-screen w-full bg-[var(--dl-bg-main)] text-[var(--dl-text-main)] flex items-center justify-center p-2 sm:p-4 overflow-x-hidden">
+    <div
+      className={
+        isNativeDesktop
+          ? 'h-screen w-screen bg-[var(--dl-bg-main)] text-[var(--dl-text-main)] flex overflow-hidden'
+          : 'min-h-screen w-full bg-[var(--dl-bg-main)] text-[var(--dl-text-main)] flex items-center justify-center p-2 sm:p-4 overflow-x-hidden'
+      }
+    >
       <div
         data-testid="daylight-window"
         data-window-mode={windowMode}
+        data-runtime={capabilities.runtime}
         style={frameStyle}
-        className="flex flex-col rounded-[16px] border border-[var(--dl-border)] bg-[var(--dl-bg-secondary)] shadow-[0_20px_50px_rgba(0,0,0,0.45)] overflow-hidden transition-[width,height] duration-200 ease-out sm:resize min-w-[320px] min-h-[520px]"
+        className={
+          isNativeDesktop
+            ? 'w-full h-full flex flex-col bg-[var(--dl-bg-secondary)] overflow-hidden'
+            : 'flex flex-col rounded-[16px] border border-[var(--dl-border)] bg-[var(--dl-bg-secondary)] shadow-[0_20px_50px_rgba(0,0,0,0.45)] overflow-hidden transition-[width,height] duration-200 ease-out sm:resize min-w-[320px] min-h-[520px]'
+        }
       >
         {/* Top Window Bar (3-zone contract: Brand/Context, Spacer/View Title, Primary Controls) */}
         <header className="h-12 px-4 border-b border-[var(--dl-border)] bg-[var(--dl-bg-secondary)] flex items-center justify-between gap-4 shrink-0 relative">
@@ -221,6 +242,27 @@ export const WindowShell: React.FC<{ children: React.ReactNode }> = ({ children 
               ) : null}
             </div>
 
+            {capabilities.supportsAlwaysOnTop ? (
+              <button
+                type="button"
+                onClick={() => void toggleAlwaysOnTop()}
+                aria-label={alwaysOnTop ? 'Disable Always on Top' : 'Enable Always on Top'}
+                aria-pressed={alwaysOnTop}
+                title={alwaysOnTop ? 'Always on Top enabled' : 'Pin window Always on Top'}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-[9px] text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                  alwaysOnTop
+                    ? 'border-[var(--dl-accent-primary)]/50 bg-[var(--dl-accent-primary)]/15 text-[var(--dl-accent-primary)]'
+                    : 'border-[var(--dl-border)] bg-[var(--dl-bg-card)] text-[var(--dl-text-secondary)] hover:text-[var(--dl-text-main)]'
+                }`}
+              >
+                {alwaysOnTop ? (
+                  <Pin className="w-3.5 h-3.5" />
+                ) : (
+                  <PinOff className="w-3.5 h-3.5" />
+                )}
+              </button>
+            ) : null}
+
             <button
               type="button"
               onClick={() => setWindowMode(isCompact ? 'expanded' : 'compact')}
@@ -287,10 +329,12 @@ export const WindowShell: React.FC<{ children: React.ReactNode }> = ({ children 
 
               <div className="pt-3 border-t border-[var(--dl-border)] px-2 space-y-1">
                 <p className="text-[11px] font-medium text-[var(--dl-text-secondary)]">
-                  Local-first storage
+                  {isNativeDesktop ? 'SQLite native storage' : 'Local-first storage'}
                 </p>
                 <p className="text-[11px] text-[var(--dl-text-secondary)]/75 leading-snug">
-                  IndexedDB active · Tauri 2 compatible
+                  {isNativeDesktop
+                    ? 'Windows desktop · Tray & shortcuts active'
+                    : 'IndexedDB active · Tauri 2 compatible'}
                 </p>
               </div>
             </aside>

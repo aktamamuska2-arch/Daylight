@@ -4,18 +4,23 @@ import {
   Bell,
   CheckCircle2,
   Download,
+  KeyRound,
+  Keyboard,
   Loader2,
   RefreshCw,
+  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { useDaylightStore } from '../../stores/useDaylightStore';
 import {
+  deleteDesktopGroqApiKey,
   fetchGroqModels,
   fetchGroqStatus,
   GroqStatusResponse,
   GroqTestResponse,
+  saveDesktopGroqApiKey,
   testGroqConnection,
 } from '../../services/groq/groqClient';
 import { reminderProvider } from '../../services/reminders/reminderService';
@@ -26,8 +31,10 @@ import { DaylightExportBundle, ThemePreference, WindowMode } from '../../types';
 export const SettingsView: React.FC = () => {
   const windowMode = useDaylightStore((s) => s.windowMode);
   const preferences = useDaylightStore((s) => s.preferences);
+  const shortcutErrors = useDaylightStore((s) => s.shortcutErrors);
   const updatePreferences = useDaylightStore((s) => s.updatePreferences);
   const setWindowMode = useDaylightStore((s) => s.setWindowMode);
+  const applyShortcuts = useDaylightStore((s) => s.applyShortcuts);
   const exportWorkspaceData = useDaylightStore((s) => s.exportWorkspaceData);
   const importWorkspaceData = useDaylightStore((s) => s.importWorkspaceData);
   const clearSeedData = useDaylightStore((s) => s.clearSeedData);
@@ -38,15 +45,33 @@ export const SettingsView: React.FC = () => {
   const [models, setModels] = useState<string[]>([preferences.groqModel]);
   const [testingGroq, setTestingGroq] = useState(false);
   const [testResult, setTestResult] = useState<GroqTestResponse | null>(null);
-  const [permissionState, setPermissionState] = useState(() =>
-    reminderProvider.getPermissionState()
-  );
+  const [desktopApiKeyInput, setDesktopApiKeyInput] = useState('');
+  const [savingApiKey, setSavingApiKey] = useState(false);
+  const [permissionState, setPermissionState] = useState<NotificationPermission | 'unsupported'>('default');
   const [confirmClearSeed, setConfirmClearSeed] = useState(false);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [pendingImportBundle, setPendingImportBundle] = useState<DaylightExportBundle | null>(null);
+  const [shortcutDraft, setShortcutDraft] = useState({
+    toggleWindow: preferences.shortcutToggleWindow,
+    quickNote: preferences.shortcutQuickNote,
+    quickTask: preferences.shortcutQuickTask,
+  });
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const capabilities = platformAdapter.getCapabilities();
   const isCompact = windowMode === 'compact';
+
+  useEffect(() => {
+    setShortcutDraft({
+      toggleWindow: preferences.shortcutToggleWindow,
+      quickNote: preferences.shortcutQuickNote,
+      quickTask: preferences.shortcutQuickTask,
+    });
+  }, [
+    preferences.shortcutToggleWindow,
+    preferences.shortcutQuickNote,
+    preferences.shortcutQuickTask,
+  ]);
 
   useEffect(() => {
     void fetchGroqStatus().then(setGroqStatus).catch(() => {});
@@ -55,7 +80,98 @@ export const SettingsView: React.FC = () => {
         if (res.models.length > 0) setModels(res.models);
       })
       .catch(() => {});
+    void reminderProvider
+      .getPermissionState()
+      .then(setPermissionState)
+      .catch(() => setPermissionState('unsupported'));
   }, []);
+
+  const handleSaveDesktopApiKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = desktopApiKeyInput.trim();
+    if (!trimmed) return;
+    setSavingApiKey(true);
+    try {
+      await saveDesktopGroqApiKey(trimmed);
+      setDesktopApiKeyInput('');
+      const [status, modelRes] = await Promise.all([fetchGroqStatus(), fetchGroqModels()]);
+      setGroqStatus(status);
+      if (modelRes.models.length > 0) setModels(modelRes.models);
+      pushToast({
+        title: 'API key stored securely',
+        description: 'Saved in Windows Credential Manager without exposing it to the UI.',
+        variant: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Could not save API key',
+        description: err instanceof Error ? err.message : 'Credential vault error.',
+        variant: 'error',
+      });
+    } finally {
+      setSavingApiKey(false);
+    }
+  };
+
+  const handleDeleteDesktopApiKey = async () => {
+    setSavingApiKey(true);
+    try {
+      await deleteDesktopGroqApiKey();
+      const status = await fetchGroqStatus();
+      setGroqStatus(status);
+      setTestResult(null);
+      pushToast({
+        title: 'API key removed',
+        description: 'Removed Groq credential from Windows Credential Manager.',
+        variant: 'info',
+      });
+    } finally {
+      setSavingApiKey(false);
+    }
+  };
+
+  const handleApplyShortcuts = async () => {
+    await updatePreferences({
+      shortcutToggleWindow: shortcutDraft.toggleWindow.trim() || 'Ctrl+Alt+D',
+      shortcutQuickNote: shortcutDraft.quickNote.trim() || 'Ctrl+Alt+N',
+      shortcutQuickTask: shortcutDraft.quickTask.trim() || 'Ctrl+Alt+T',
+    });
+    await applyShortcuts();
+    const errors = useDaylightStore.getState().shortcutErrors;
+    if (Object.keys(errors).length === 0) {
+      pushToast({
+        title: 'Global shortcuts updated',
+        description: 'Windows hotkeys are now active.',
+        variant: 'success',
+      });
+    } else {
+      pushToast({
+        title: 'Shortcut conflict detected',
+        description: 'One or more shortcuts could not be registered.',
+        variant: 'warning',
+      });
+    }
+  };
+
+  const handleToggleAutostart = async (enabled: boolean) => {
+    try {
+      const actual = await platformAdapter.syncAutostart(enabled);
+      await updatePreferences({ launchAtStartup: actual });
+      pushToast({
+        title: actual ? 'Startup launch enabled' : 'Startup launch disabled',
+        description: actual
+          ? 'Daylight will start with Windows.'
+          : 'Removed Daylight from Windows startup.',
+        variant: 'info',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Startup setting failed',
+        description: err instanceof Error ? err.message : 'Could not update Windows autostart.',
+        variant: 'error',
+      });
+    }
+  };
 
   const handleTestGroq = async () => {
     setTestingGroq(true);
@@ -80,7 +196,10 @@ export const SettingsView: React.FC = () => {
       await updatePreferences({ desktopNotificationsEnabled: true });
       pushToast({
         title: 'Notifications enabled',
-        description: 'Browser notifications are allowed while Daylight is open.',
+        description:
+          capabilities.runtime === 'tauri'
+            ? 'Windows native notifications are allowed.'
+            : 'Browser notifications are allowed while Daylight is open.',
         variant: 'success',
       });
     }
@@ -112,7 +231,10 @@ export const SettingsView: React.FC = () => {
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as DaylightExportBundle;
-      await importWorkspaceData(parsed);
+      if (!parsed || parsed.app !== 'Daylight' || !parsed.data) {
+        throw new Error('Invalid Daylight backup file format.');
+      }
+      setPendingImportBundle(parsed);
     } catch (err) {
       pushToast({
         title: 'Import failed',
@@ -144,7 +266,9 @@ export const SettingsView: React.FC = () => {
               Groq AI Connection
             </h2>
             <p className="text-xs text-[var(--dl-text-secondary)]">
-              API requests run securely through the Node.js server proxy.
+              {capabilities.supportsCredentialVault
+                ? 'Requests run directly from the native Rust backend using your Windows Credential Manager vault.'
+                : 'API requests run securely through the Node.js server proxy.'}
             </p>
           </div>
           <button
@@ -162,23 +286,74 @@ export const SettingsView: React.FC = () => {
           </button>
         </div>
 
-        <div className="rounded-[10px] border border-[var(--dl-border)] bg-[var(--dl-bg-secondary)] p-3 text-xs space-y-1">
-          <div className="flex items-center gap-2">
-            {groqStatus?.configured ? (
-              <CheckCircle2 className="w-4 h-4 text-[var(--dl-success)] shrink-0" />
-            ) : (
-              <AlertCircle className="w-4 h-4 text-[var(--dl-warning)] shrink-0" />
-            )}
-            <span className="font-medium text-[var(--dl-text-main)]">
-              {groqStatus?.configured
-                ? 'Server GROQ_API_KEY detected'
-                : 'GROQ_API_KEY not configured on server'}
-            </span>
+        <div className="rounded-[10px] border border-[var(--dl-border)] bg-[var(--dl-bg-secondary)] p-3 text-xs space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              {groqStatus?.configured ? (
+                <CheckCircle2 className="w-4 h-4 text-[var(--dl-success)] shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-[var(--dl-warning)] shrink-0" />
+              )}
+              <span className="font-medium text-[var(--dl-text-main)]">
+                {groqStatus?.configured
+                  ? capabilities.supportsCredentialVault
+                    ? 'Groq API key configured in Windows Credential Vault'
+                    : 'Server GROQ_API_KEY detected'
+                  : capabilities.supportsCredentialVault
+                  ? 'No Groq API key saved in Windows Credential Vault'
+                  : 'GROQ_API_KEY not configured on server'}
+              </span>
+            </div>
+
+            {capabilities.supportsCredentialVault && groqStatus?.configured ? (
+              <button
+                type="button"
+                onClick={() => void handleDeleteDesktopApiKey()}
+                disabled={savingApiKey}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-[8px] border border-[var(--dl-danger)]/40 text-[11px] font-medium text-[var(--dl-danger)] hover:bg-[var(--dl-danger)]/10"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Remove Key</span>
+              </button>
+            ) : null}
           </div>
-          {!groqStatus?.configured ? (
+
+          {!capabilities.supportsCredentialVault && !groqStatus?.configured ? (
             <p className="text-[var(--dl-text-secondary)] pl-6">
               Set <code className="font-mono text-[var(--dl-text-main)]">GROQ_API_KEY</code> in your AI Studio Secrets panel or local <code className="font-mono text-[var(--dl-text-main)]">.env</code> file, then restart the server.
             </p>
+          ) : null}
+
+          {capabilities.supportsCredentialVault ? (
+            <form onSubmit={(e) => void handleSaveDesktopApiKey(e)} className="pt-1 flex flex-wrap gap-2">
+              <label htmlFor="desktop-groq-key" className="sr-only">
+                Groq API Key
+              </label>
+              <div className="relative flex-1 min-w-[200px]">
+                <KeyRound className="w-3.5 h-3.5 text-[var(--dl-text-secondary)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="desktop-groq-key"
+                  type="password"
+                  value={desktopApiKeyInput}
+                  onChange={(e) => setDesktopApiKeyInput(e.target.value)}
+                  placeholder={
+                    groqStatus?.configured
+                      ? 'Enter a new gsk_... key to replace stored credential'
+                      : 'Enter Groq API key (gsk_...)'
+                  }
+                  autoComplete="off"
+                  className="w-full rounded-[9px] border border-[var(--dl-border)] bg-[var(--dl-bg-card)] pl-8 pr-3 py-1.5 text-xs font-mono text-[var(--dl-text-main)]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={savingApiKey || !desktopApiKeyInput.trim()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[9px] bg-[var(--dl-accent-primary)] text-[#111218] text-xs font-semibold disabled:opacity-50"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>{groqStatus?.configured ? 'Replace Key' : 'Save Key'}</span>
+              </button>
+            </form>
           ) : null}
         </div>
 
@@ -303,11 +478,11 @@ export const SettingsView: React.FC = () => {
             <input
               id="pref-compact-w"
               type="number"
-              min={340}
-              max={600}
+              min={360}
+              max={640}
               value={preferences.compactWidth}
               onChange={(e) =>
-                void updatePreferences({ compactWidth: Math.max(340, Number(e.target.value) || 420) })
+                void updatePreferences({ compactWidth: Math.max(360, Number(e.target.value) || 420) })
               }
               className="w-full rounded-[9px] border border-[var(--dl-border)] bg-[var(--dl-bg-secondary)] px-2.5 py-1.5 text-xs font-mono tabular-nums text-[var(--dl-text-main)]"
             />
@@ -335,11 +510,11 @@ export const SettingsView: React.FC = () => {
             <input
               id="pref-expanded-w"
               type="number"
-              min={800}
-              max={1400}
+              min={760}
+              max={1600}
               value={preferences.expandedWidth}
               onChange={(e) =>
-                void updatePreferences({ expandedWidth: Math.max(800, Number(e.target.value) || 1000) })
+                void updatePreferences({ expandedWidth: Math.max(760, Number(e.target.value) || 1000) })
               }
               className="w-full rounded-[9px] border border-[var(--dl-border)] bg-[var(--dl-bg-secondary)] px-2.5 py-1.5 text-xs font-mono tabular-nums text-[var(--dl-text-main)]"
             />
@@ -351,17 +526,154 @@ export const SettingsView: React.FC = () => {
             <input
               id="pref-expanded-h"
               type="number"
-              min={600}
-              max={1000}
+              min={560}
+              max={1200}
               value={preferences.expandedHeight}
               onChange={(e) =>
-                void updatePreferences({ expandedHeight: Math.max(600, Number(e.target.value) || 720) })
+                void updatePreferences({ expandedHeight: Math.max(560, Number(e.target.value) || 720) })
               }
               className="w-full rounded-[9px] border border-[var(--dl-border)] bg-[var(--dl-bg-secondary)] px-2.5 py-1.5 text-xs font-mono tabular-nums text-[var(--dl-text-main)]"
             />
           </div>
         </div>
+
+        {capabilities.runtime === 'tauri' ? (
+          <div className="pt-2 border-t border-[var(--dl-border)] space-y-2.5">
+            <p className="text-xs font-medium text-[var(--dl-text-main)]">
+              Windows Desktop &amp; System Tray Behavior
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <label className="inline-flex items-center gap-2 text-[var(--dl-text-main)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={preferences.alwaysOnTopCompact}
+                  onChange={(e) => void updatePreferences({ alwaysOnTopCompact: e.target.checked })}
+                  className="accent-[var(--dl-accent-primary)]"
+                />
+                <span>Always on Top in Compact mode</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 text-[var(--dl-text-main)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={preferences.alwaysOnTopExpanded}
+                  onChange={(e) => void updatePreferences({ alwaysOnTopExpanded: e.target.checked })}
+                  className="accent-[var(--dl-accent-primary)]"
+                />
+                <span>Always on Top in Expanded mode</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 text-[var(--dl-text-main)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={preferences.closeToTray}
+                  onChange={(e) => void updatePreferences({ closeToTray: e.target.checked })}
+                  className="accent-[var(--dl-accent-primary)]"
+                />
+                <span>Minimize to System Tray on close</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 text-[var(--dl-text-main)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={preferences.launchAtStartup}
+                  onChange={(e) => void handleToggleAutostart(e.target.checked)}
+                  className="accent-[var(--dl-accent-primary)]"
+                />
+                <span>Launch automatically at Windows startup</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 text-[var(--dl-text-main)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={preferences.startMinimizedToTray}
+                  onChange={(e) =>
+                    void updatePreferences({ startMinimizedToTray: e.target.checked })
+                  }
+                  className="accent-[var(--dl-accent-primary)]"
+                />
+                <span>Start minimized to tray on autostart</span>
+              </label>
+            </div>
+          </div>
+        ) : null}
       </section>
+
+      {capabilities.supportsGlobalShortcut ? (
+        <section className="rounded-[14px] border border-[var(--dl-border)] bg-[var(--dl-bg-card)] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Keyboard className="w-4 h-4 text-[var(--dl-accent-primary)]" />
+              <h2 className="text-sm font-semibold text-[var(--dl-text-main)]">
+                Global Windows Shortcuts
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleApplyShortcuts()}
+              className="px-3 py-1.5 rounded-[9px] border border-[var(--dl-border)] bg-[var(--dl-bg-elevated)] text-xs font-medium text-[var(--dl-text-main)] hover:border-[var(--dl-accent-primary)]"
+            >
+              Apply Shortcuts
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="space-y-1">
+              <label htmlFor="shortcut-toggle" className="block text-[11px] text-[var(--dl-text-secondary)]">
+                Toggle Daylight Window
+              </label>
+              <input
+                id="shortcut-toggle"
+                type="text"
+                value={shortcutDraft.toggleWindow}
+                onChange={(e) =>
+                  setShortcutDraft((s) => ({ ...s, toggleWindow: e.target.value }))
+                }
+                className="w-full rounded-[9px] border border-[var(--dl-border)] bg-[var(--dl-bg-secondary)] px-2.5 py-1.5 text-xs font-mono text-[var(--dl-text-main)]"
+              />
+              {shortcutErrors.toggleWindow ? (
+                <p className="text-[11px] text-[var(--dl-danger)]">{shortcutErrors.toggleWindow}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="shortcut-note" className="block text-[11px] text-[var(--dl-text-secondary)]">
+                Quick Note
+              </label>
+              <input
+                id="shortcut-note"
+                type="text"
+                value={shortcutDraft.quickNote}
+                onChange={(e) =>
+                  setShortcutDraft((s) => ({ ...s, quickNote: e.target.value }))
+                }
+                className="w-full rounded-[9px] border border-[var(--dl-border)] bg-[var(--dl-bg-secondary)] px-2.5 py-1.5 text-xs font-mono text-[var(--dl-text-main)]"
+              />
+              {shortcutErrors.quickNote ? (
+                <p className="text-[11px] text-[var(--dl-danger)]">{shortcutErrors.quickNote}</p>
+              ) : null}
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="shortcut-task" className="block text-[11px] text-[var(--dl-text-secondary)]">
+                Quick Task
+              </label>
+              <input
+                id="shortcut-task"
+                type="text"
+                value={shortcutDraft.quickTask}
+                onChange={(e) =>
+                  setShortcutDraft((s) => ({ ...s, quickTask: e.target.value }))
+                }
+                className="w-full rounded-[9px] border border-[var(--dl-border)] bg-[var(--dl-bg-secondary)] px-2.5 py-1.5 text-xs font-mono text-[var(--dl-text-main)]"
+              />
+              {shortcutErrors.quickTask ? (
+                <p className="text-[11px] text-[var(--dl-danger)]">{shortcutErrors.quickTask}</p>
+              ) : null}
+            </div>
+          </div>
+        </section>
+      ) : null}
 
       {/* Reminders */}
       <section className="rounded-[14px] border border-[var(--dl-border)] bg-[var(--dl-bg-card)] p-4 space-y-3">
@@ -425,7 +737,9 @@ export const SettingsView: React.FC = () => {
           Local Storage, Export &amp; Import
         </h2>
         <p className="text-xs text-[var(--dl-text-secondary)]">
-          All tasks, events, notes, and chat history are stored locally in IndexedDB via Dexie.js.
+          {capabilities.runtime === 'tauri'
+            ? 'All tasks, events, notes, reminders, and chat history are persisted locally in SQLite inside your Windows AppData folder.'
+            : 'All tasks, events, notes, and chat history are stored locally in IndexedDB via Dexie.js.'}
         </p>
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -479,9 +793,81 @@ export const SettingsView: React.FC = () => {
           About Daylight
         </h2>
         <p className="text-xs text-[var(--dl-text-secondary)] leading-relaxed">
-          Daylight Desktop-First Productivity Workspace · Runtime: {capabilities.runtime} · Platform adapters for Tauri 2 native window sizing, always-on-top, system tray, and SQLite repository replacement are isolated in <code className="font-mono text-[var(--dl-text-main)]">src/services/</code>.
+          Daylight Desktop-First Productivity Workspace · Runtime: {capabilities.runtime} · Platform adapters for Tauri 2 native window sizing, always-on-top, system tray, Windows Credential Vault, and SQLite repository are isolated in <code className="font-mono text-[var(--dl-text-main)]">src/services/</code> and <code className="font-mono text-[var(--dl-text-main)]">src-tauri/</code>.
         </p>
       </section>
+
+      {pendingImportBundle ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="import-mode-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+        >
+          <div className="w-full max-w-md rounded-[14px] border border-[var(--dl-border-strong)] bg-[var(--dl-bg-card)] p-5 shadow-2xl space-y-4">
+            <div className="space-y-1.5">
+              <h2 id="import-mode-title" className="text-sm font-semibold text-[var(--dl-text-main)]">
+                Choose JSON Import Mode
+              </h2>
+              <p className="text-xs text-[var(--dl-text-secondary)] leading-relaxed">
+                Backup exported on{' '}
+                <span className="font-mono text-[var(--dl-text-main)]">
+                  {pendingImportBundle.exportedAt.slice(0, 10)}
+                </span>{' '}
+                contains {pendingImportBundle.data.tasks?.length ?? 0} tasks,{' '}
+                {pendingImportBundle.data.events?.length ?? 0} events, and{' '}
+                {pendingImportBundle.data.notes?.length ?? 0} notes.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const bundle = pendingImportBundle;
+                  setPendingImportBundle(null);
+                  void importWorkspaceData(bundle, 'merge');
+                }}
+                className="w-full text-left rounded-[10px] border border-[var(--dl-border)] bg-[var(--dl-bg-secondary)] px-3.5 py-2.5 hover:border-[var(--dl-accent-primary)] transition-colors"
+              >
+                <p className="text-xs font-semibold text-[var(--dl-text-main)]">
+                  Merge into existing workspace (Recommended)
+                </p>
+                <p className="text-[11px] text-[var(--dl-text-secondary)]">
+                  Keeps your current items and adds or updates matching records from the backup.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const bundle = pendingImportBundle;
+                  setPendingImportBundle(null);
+                  void importWorkspaceData(bundle, 'replace');
+                }}
+                className="w-full text-left rounded-[10px] border border-[var(--dl-danger)]/40 bg-[var(--dl-danger)]/10 px-3.5 py-2.5 hover:bg-[var(--dl-danger)]/15 transition-colors"
+              >
+                <p className="text-xs font-semibold text-[var(--dl-danger)]">
+                  Replace existing workspace
+                </p>
+                <p className="text-[11px] text-[var(--dl-text-secondary)]">
+                  Clears current tasks, events, notes, and chat history before restoring the backup.
+                </p>
+              </button>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setPendingImportBundle(null)}
+                className="px-3 py-1.5 rounded-[9px] border border-[var(--dl-border)] text-xs font-medium text-[var(--dl-text-secondary)] hover:text-[var(--dl-text-main)]"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <ConfirmDialog
         open={confirmClearSeed}
@@ -498,7 +884,11 @@ export const SettingsView: React.FC = () => {
       <ConfirmDialog
         open={confirmResetAll}
         title="Erase all local workspace data?"
-        description="This permanently deletes all tasks, calendar events, notes, reminders, and conversations from IndexedDB."
+        description={
+          capabilities.runtime === 'tauri'
+            ? 'This permanently deletes all tasks, calendar events, notes, reminders, and conversations from your local SQLite database.'
+            : 'This permanently deletes all tasks, calendar events, notes, reminders, and conversations from IndexedDB.'
+        }
         confirmLabel="Erase Everything"
         destructive
         onCancel={() => setConfirmResetAll(false)}

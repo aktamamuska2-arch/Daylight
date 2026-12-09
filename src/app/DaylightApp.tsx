@@ -56,10 +56,23 @@ const WorkspaceContent: React.FC = () => {
 
 export const DaylightApp: React.FC = () => {
   const initializeApp = useDaylightStore((s) => s.initializeApp);
+  const initDesktopRuntime = useDaylightStore((s) => s.initDesktopRuntime);
 
   useEffect(() => {
-    void initializeApp();
-  }, [initializeApp]);
+    let active = true;
+    let cleanupDesktop: (() => void) | undefined;
+
+    void (async () => {
+      await initializeApp();
+      if (!active) return;
+      cleanupDesktop = await initDesktopRuntime();
+    })();
+
+    return () => {
+      active = false;
+      cleanupDesktop?.();
+    };
+  }, [initializeApp, initDesktopRuntime]);
 
   return (
     <ErrorBoundary>

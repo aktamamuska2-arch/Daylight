@@ -15,10 +15,14 @@ import {
   ToastMessage,
   WindowMode,
 } from '../types';
-import { storageRepository } from '../services/database/repository';
+import { ImportMode, storageRepository } from '../services/database/repository';
 import { DEFAULT_PREFERENCES } from '../services/database/seedData';
 import { createId } from '../utils/id';
-import { platformAdapter } from '../services/platform/platformAdapter';
+import {
+  GlobalShortcutConfig,
+  platformAdapter,
+} from '../services/platform/platformAdapter';
+import { isTauriRuntime } from '../services/platform/runtime';
 import { reminderProvider } from '../services/reminders/reminderService';
 
 interface DaylightState {
@@ -28,6 +32,8 @@ interface DaylightState {
 
   activeModule: NavModule;
   windowMode: WindowMode;
+  alwaysOnTop: boolean;
+  shortcutErrors: Partial<Record<keyof GlobalShortcutConfig, string>>;
   activeNoteId: string | null;
   activeSessionId: string | null;
 
@@ -42,8 +48,11 @@ interface DaylightState {
   toasts: ToastMessage[];
 
   initializeApp: () => Promise<void>;
+  initDesktopRuntime: () => Promise<() => void>;
   setActiveModule: (module: NavModule) => void;
   setWindowMode: (mode: WindowMode) => void;
+  toggleAlwaysOnTop: () => Promise<void>;
+  applyShortcuts: () => Promise<void>;
   setActiveNoteId: (id: string | null) => void;
 
   // Toasts
@@ -96,7 +105,7 @@ interface DaylightState {
   // Preferences & Backup
   updatePreferences: (patch: Partial<AppPreferences>) => Promise<void>;
   exportWorkspaceData: () => Promise<DaylightExportBundle>;
-  importWorkspaceData: (bundle: DaylightExportBundle) => Promise<void>;
+  importWorkspaceData: (bundle: DaylightExportBundle, mode?: ImportMode) => Promise<void>;
   clearSeedData: () => Promise<void>;
   resetAllData: () => Promise<void>;
 }
@@ -119,6 +128,8 @@ export const useDaylightStore = create<DaylightState>((set, get) => ({
 
   activeModule: 'overview',
   windowMode: 'expanded',
+  alwaysOnTop: false,
+  shortcutErrors: {},
   activeNoteId: null,
   activeSessionId: null,
 
@@ -155,6 +166,12 @@ export const useDaylightStore = create<DaylightState>((set, get) => ({
         chatMessages = await storageRepository.getMessagesBySession(activeSessionId);
       }
 
+      const initialMode = preferences.defaultWindowMode;
+      const initialAlwaysOnTop =
+        initialMode === 'compact'
+          ? preferences.alwaysOnTopCompact
+          : preferences.alwaysOnTopExpanded;
+
       set({
         initialized: true,
         loading: false,
@@ -166,14 +183,97 @@ export const useDaylightStore = create<DaylightState>((set, get) => ({
         chatMessages,
         reminders,
         preferences,
-        windowMode: preferences.defaultWindowMode,
+        windowMode: initialMode,
+        alwaysOnTop: initialAlwaysOnTop,
         activeNoteId: notes[0]?.id ?? null,
         activeSessionId,
       });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Failed to initialize local IndexedDB.';
+      const msg = error instanceof Error ? error.message : 'Failed to initialize local storage.';
       set({ loading: false, dbError: msg, initialized: true });
     }
+  },
+
+  initDesktopRuntime: async () => {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+
+    const prefs = get().preferences;
+    const mode = get().windowMode;
+    const width = mode === 'compact' ? prefs.compactWidth : prefs.expandedWidth;
+    const height = mode === 'compact' ? prefs.compactHeight : prefs.expandedHeight;
+    const alwaysOnTop =
+      mode === 'compact' ? prefs.alwaysOnTopCompact : prefs.alwaysOnTopExpanded;
+
+    await platformAdapter.applyWindowMode(
+      mode,
+      width,
+      height,
+      alwaysOnTop,
+      prefs.windowX,
+      prefs.windowY
+    );
+    await platformAdapter.setCloseToTray(prefs.closeToTray);
+    await get().applyShortcuts();
+
+    let moveTimer: ReturnType<typeof setTimeout> | null = null;
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+    let suppressGeometrySaveUntil = Date.now() + 800;
+
+    const unlisten = await platformAdapter.subscribeDesktopEvents({
+      onTrayAction: (action) => {
+        if (action === 'toggle_mode') {
+          suppressGeometrySaveUntil = Date.now() + 800;
+          get().setWindowMode(get().windowMode === 'compact' ? 'expanded' : 'compact');
+        } else if (action === 'toggle_always_on_top') {
+          void get().toggleAlwaysOnTop();
+        } else if (action === 'quick_task') {
+          set({ activeModule: 'tasks' });
+        } else if (action === 'today_schedule') {
+          set({ activeModule: 'schedule' });
+        }
+      },
+      onWindowMoved: ({ x, y }) => {
+        if (Date.now() < suppressGeometrySaveUntil) return;
+        if (x <= -10000 || y <= -10000) return; // Windows minimized coordinates (-32000)
+        if (moveTimer) clearTimeout(moveTimer);
+        moveTimer = setTimeout(() => {
+          void get().updatePreferences({ windowX: x, windowY: y });
+        }, 450);
+      },
+      onWindowResized: ({ width: nextW, height: nextH }) => {
+        if (Date.now() < suppressGeometrySaveUntil) return;
+        if (nextW < 300 || nextH < 400) return; // Ignore minimized dimensions
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          const currentMode = get().windowMode;
+          if (currentMode === 'compact') {
+            void get().updatePreferences({
+              compactWidth: Math.max(360, nextW),
+              compactHeight: Math.max(500, nextH),
+            });
+          } else {
+            void get().updatePreferences({
+              expandedWidth: Math.max(760, nextW),
+              expandedHeight: Math.max(560, nextH),
+            });
+          }
+        }, 450);
+      },
+      onReminderFired: () => {
+        void storageRepository
+          .getAllReminders()
+          .then((reminders) => set({ reminders }))
+          .catch(() => {});
+      },
+    });
+
+    return () => {
+      if (moveTimer) clearTimeout(moveTimer);
+      if (resizeTimer) clearTimeout(resizeTimer);
+      unlisten();
+    };
   },
 
   setActiveModule: (module) => set({ activeModule: module }),
@@ -182,8 +282,66 @@ export const useDaylightStore = create<DaylightState>((set, get) => ({
     const prefs = get().preferences;
     const width = mode === 'compact' ? prefs.compactWidth : prefs.expandedWidth;
     const height = mode === 'compact' ? prefs.compactHeight : prefs.expandedHeight;
-    void platformAdapter.setWindowModePreference(mode, width, height);
-    set({ windowMode: mode });
+    const alwaysOnTop =
+      mode === 'compact' ? prefs.alwaysOnTopCompact : prefs.alwaysOnTopExpanded;
+
+    set({ windowMode: mode, alwaysOnTop });
+    void platformAdapter.applyWindowMode(
+      mode,
+      width,
+      height,
+      alwaysOnTop,
+      prefs.windowX,
+      prefs.windowY
+    );
+    if (prefs.defaultWindowMode !== mode) {
+      void get().updatePreferences({ defaultWindowMode: mode });
+    }
+  },
+
+  toggleAlwaysOnTop: async () => {
+    const next = !get().alwaysOnTop;
+    const applied = await platformAdapter.setAlwaysOnTop(next);
+    set({ alwaysOnTop: applied });
+    if (get().windowMode === 'compact') {
+      await get().updatePreferences({ alwaysOnTopCompact: applied });
+    } else {
+      await get().updatePreferences({ alwaysOnTopExpanded: applied });
+    }
+  },
+
+  applyShortcuts: async () => {
+    if (!isTauriRuntime()) return;
+    const prefs = get().preferences;
+    const result = await platformAdapter.registerGlobalShortcuts(
+      {
+        toggleWindow: prefs.shortcutToggleWindow,
+        quickNote: prefs.shortcutQuickNote,
+        quickTask: prefs.shortcutQuickTask,
+      },
+      {
+        onToggleWindow: () => {
+          void platformAdapter.toggleMainWindowVisibility();
+        },
+        onQuickNote: () => {
+          void platformAdapter.showMainWindow();
+          set({ activeModule: 'notes' });
+          const existingBlank = get().notes.find(
+            (n) => n.title === 'Quick Note' && !n.content.trim()
+          );
+          if (existingBlank) {
+            set({ activeNoteId: existingBlank.id });
+          } else {
+            void get().createNote({ title: 'Quick Note', folder: 'Inbox' });
+          }
+        },
+        onQuickTask: () => {
+          void platformAdapter.showMainWindow();
+          set({ activeModule: 'tasks' });
+        },
+      }
+    );
+    set({ shortcutErrors: result.errors });
   },
 
   setActiveNoteId: (id) => set({ activeNoteId: id }),
@@ -582,6 +740,9 @@ export const useDaylightStore = create<DaylightState>((set, get) => ({
     };
     await storageRepository.savePreferences(next);
     applyThemeClass(next.theme);
+    if (patch.closeToTray !== undefined && isTauriRuntime()) {
+      void platformAdapter.setCloseToTray(next.closeToTray);
+    }
     set({ preferences: next });
   },
 
@@ -589,12 +750,15 @@ export const useDaylightStore = create<DaylightState>((set, get) => ({
     return storageRepository.exportBundle();
   },
 
-  importWorkspaceData: async (bundle) => {
-    await storageRepository.importBundle(bundle);
+  importWorkspaceData: async (bundle, mode = 'merge') => {
+    await storageRepository.importBundle(bundle, mode);
     await get().initializeApp();
     get().pushToast({
-      title: 'Backup imported',
-      description: 'Your local workspace has been restored from JSON.',
+      title: mode === 'replace' ? 'Workspace replaced' : 'Backup merged',
+      description:
+        mode === 'replace'
+          ? 'Your local workspace was replaced with the imported JSON backup.'
+          : 'Imported items were merged into your existing local workspace.',
       variant: 'success',
     });
   },

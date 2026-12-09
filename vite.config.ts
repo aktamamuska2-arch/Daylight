@@ -33,7 +33,11 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    clearScreen: false,
+    envPrefix: ['VITE_', 'TAURI_ENV_'],
     server: {
+      port: 3000,
+      strictPort: Boolean(process.env.TAURI_ENV_PLATFORM),
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

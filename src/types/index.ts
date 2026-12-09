@@ -158,6 +158,16 @@ export interface AppPreferences {
   compactHeight: number;
   expandedWidth: number;
   expandedHeight: number;
+  windowX: number | null;
+  windowY: number | null;
+  alwaysOnTopCompact: boolean;
+  alwaysOnTopExpanded: boolean;
+  closeToTray: boolean;
+  launchAtStartup: boolean;
+  startMinimizedToTray: boolean;
+  shortcutToggleWindow: string;
+  shortcutQuickNote: string;
+  shortcutQuickTask: string;
   groqModel: string;
   remindersEnabled: boolean;
   desktopNotificationsEnabled: boolean;

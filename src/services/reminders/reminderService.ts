@@ -1,9 +1,10 @@
 import { ReminderRecord } from '../../types';
+import { isTauriRuntime } from '../platform/runtime';
 
 export interface ReminderProvider {
   readonly providerName: string;
   readonly supportsBackgroundDelivery: boolean;
-  getPermissionState(): NotificationPermission | 'unsupported';
+  getPermissionState(): Promise<NotificationPermission | 'unsupported'>;
   requestPermission(): Promise<NotificationPermission | 'unsupported'>;
   sendNotification(reminder: ReminderRecord): Promise<boolean>;
 }
@@ -13,7 +14,7 @@ class BrowserReminderProvider implements ReminderProvider {
   readonly supportsBackgroundDelivery = false;
   private deliveredIds = new Set<string>();
 
-  getPermissionState(): NotificationPermission | 'unsupported' {
+  async getPermissionState(): Promise<NotificationPermission | 'unsupported'> {
     if (typeof window === 'undefined' || !('Notification' in window)) {
       return 'unsupported';
     }
@@ -56,7 +57,45 @@ class BrowserReminderProvider implements ReminderProvider {
   }
 }
 
-export const reminderProvider: ReminderProvider = new BrowserReminderProvider();
+class TauriReminderProvider implements ReminderProvider {
+  readonly providerName = 'Windows Native Notifications';
+  readonly supportsBackgroundDelivery = true;
+  private deliveredIds = new Set<string>();
+
+  async getPermissionState(): Promise<NotificationPermission | 'unsupported'> {
+    const mod = await import('@tauri-apps/plugin-notification');
+    const granted = await mod.isPermissionGranted();
+    return granted ? 'granted' : 'default';
+  }
+
+  async requestPermission(): Promise<NotificationPermission | 'unsupported'> {
+    const mod = await import('@tauri-apps/plugin-notification');
+    let granted = await mod.isPermissionGranted();
+    if (!granted) {
+      const permission = await mod.requestPermission();
+      granted = permission === 'granted';
+    }
+    return granted ? 'granted' : 'denied';
+  }
+
+  async sendNotification(reminder: ReminderRecord): Promise<boolean> {
+    if (this.deliveredIds.has(reminder.id)) {
+      return false;
+    }
+    this.deliveredIds.add(reminder.id);
+
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('send_native_notification', {
+      title: reminder.title,
+      body: reminder.message,
+    });
+    return true;
+  }
+}
+
+export const reminderProvider: ReminderProvider = isTauriRuntime()
+  ? new TauriReminderProvider()
+  : new BrowserReminderProvider();
 
 export function classifyReminderState(
   reminder: ReminderRecord,

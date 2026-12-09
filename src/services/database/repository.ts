@@ -11,6 +11,10 @@ import {
 } from '../../types';
 import { db } from './dexieDb';
 import { buildSeedData, DEFAULT_PREFERENCES } from './seedData';
+import { isTauriRuntime } from '../platform/runtime';
+import { TauriSqliteStorageProvider } from './sqliteRepository';
+
+export type ImportMode = 'merge' | 'replace';
 
 export interface DatabaseStorageProvider {
   initialize(): Promise<void>;
@@ -37,7 +41,7 @@ export interface DatabaseStorageProvider {
   getPreferences(): Promise<AppPreferences>;
   savePreferences(prefs: AppPreferences): Promise<void>;
   exportBundle(): Promise<DaylightExportBundle>;
-  importBundle(bundle: DaylightExportBundle): Promise<void>;
+  importBundle(bundle: DaylightExportBundle, mode?: ImportMode): Promise<void>;
   clearSeedData(): Promise<void>;
   resetAllData(): Promise<void>;
 }
@@ -61,6 +65,17 @@ export class DexieStorageProvider implements DatabaseStorageProvider {
         if (!prefs) {
           prefs = { ...DEFAULT_PREFERENCES, updatedAt: new Date().toISOString() };
           await db.preferences.put(prefs);
+        } else {
+          const merged: AppPreferences = {
+            ...DEFAULT_PREFERENCES,
+            ...prefs,
+            groqModel:
+              prefs.groqModel === 'llama-3.3-70b-versatile'
+                ? DEFAULT_PREFERENCES.groqModel
+                : prefs.groqModel || DEFAULT_PREFERENCES.groqModel,
+            id: 'user_preferences',
+          };
+          await db.preferences.put(merged);
         }
 
         const totalRecords =
@@ -191,7 +206,9 @@ export class DexieStorageProvider implements DatabaseStorageProvider {
 
   async getPreferences(): Promise<AppPreferences> {
     const prefs = await db.preferences.get('user_preferences');
-    return prefs ?? { ...DEFAULT_PREFERENCES, updatedAt: new Date().toISOString() };
+    return prefs
+      ? { ...DEFAULT_PREFERENCES, ...prefs, id: 'user_preferences' }
+      : { ...DEFAULT_PREFERENCES, updatedAt: new Date().toISOString() };
   }
 
   async savePreferences(prefs: AppPreferences): Promise<void> {
@@ -228,7 +245,7 @@ export class DexieStorageProvider implements DatabaseStorageProvider {
     };
   }
 
-  async importBundle(bundle: DaylightExportBundle): Promise<void> {
+  async importBundle(bundle: DaylightExportBundle, mode: ImportMode = 'merge'): Promise<void> {
     if (!bundle || bundle.app !== 'Daylight' || !bundle.data) {
       throw new Error('Invalid Daylight backup file format.');
     }
@@ -249,15 +266,17 @@ export class DexieStorageProvider implements DatabaseStorageProvider {
         db.preferences,
       ],
       async () => {
-        await Promise.all([
-          db.tasks.clear(),
-          db.events.clear(),
-          db.notes.clear(),
-          db.tags.clear(),
-          db.chatSessions.clear(),
-          db.chatMessages.clear(),
-          db.reminders.clear(),
-        ]);
+        if (mode === 'replace') {
+          await Promise.all([
+            db.tasks.clear(),
+            db.events.clear(),
+            db.notes.clear(),
+            db.tags.clear(),
+            db.chatSessions.clear(),
+            db.chatMessages.clear(),
+            db.reminders.clear(),
+          ]);
+        }
 
         if (Array.isArray(tasks) && tasks.length) await db.tasks.bulkPut(tasks);
         if (Array.isArray(events) && events.length) await db.events.bulkPut(events);
@@ -268,7 +287,7 @@ export class DexieStorageProvider implements DatabaseStorageProvider {
         if (Array.isArray(chatMessages) && chatMessages.length)
           await db.chatMessages.bulkPut(chatMessages);
         if (Array.isArray(reminders) && reminders.length) await db.reminders.bulkPut(reminders);
-        if (preferences) {
+        if (mode === 'replace' && preferences) {
           await db.preferences.put({
             ...DEFAULT_PREFERENCES,
             ...preferences,
@@ -355,4 +374,6 @@ export class DexieStorageProvider implements DatabaseStorageProvider {
   }
 }
 
-export const storageRepository: DatabaseStorageProvider = new DexieStorageProvider();
+export const storageRepository: DatabaseStorageProvider = isTauriRuntime()
+  ? new TauriSqliteStorageProvider()
+  : new DexieStorageProvider();
